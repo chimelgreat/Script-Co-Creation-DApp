@@ -1,0 +1,266 @@
+(define-constant contract-owner tx-sender)
+(define-constant err-owner-only (err u100))
+(define-constant err-not-found (err u101))
+(define-constant err-unauthorized (err u102))
+(define-constant err-already-exists (err u103))
+(define-constant err-invalid-amount (err u104))
+(define-constant err-voting-ended (err u105))
+(define-constant err-already-voted (err u106))
+
+(define-constant err-invalid-milestone (err u107))
+(define-constant err-milestone-exists (err u108))
+
+(define-data-var milestone-id-nonce uint u0)
+
+(define-data-var script-id-nonce uint u0)
+(define-data-var proposal-id-nonce uint u0)
+
+(define-map scripts
+  uint
+  {
+    title: (string-ascii 100),
+    creator: principal,
+    total-revenue: uint,
+    contributor-count: uint,
+    created-at: uint
+  }
+)
+
+(define-map contributors 
+  { script-id: uint, contributor: principal }
+  {
+    contribution-percentage: uint,
+    joined-at: uint
+  }
+)
+
+(define-map proposals
+  uint
+  {
+    script-id: uint,
+    proposer: principal,
+    description: (string-ascii 500),
+    votes-for: uint,
+    votes-against: uint,
+    voting-end: uint,
+    executed: bool
+  }
+)
+
+(define-map votes
+  { proposal-id: uint, voter: principal }
+  bool
+)
+
+(define-public (create-script (title (string-ascii 100)))
+  (let ((script-id (var-get script-id-nonce)))
+    (map-set scripts script-id {
+      title: title,
+      creator: tx-sender,
+      total-revenue: u0,
+      contributor-count: u1,
+      created-at: stacks-block-height
+    })
+    (map-set contributors { script-id: script-id, contributor: tx-sender } {
+      contribution-percentage: u100,
+      joined-at: stacks-block-height
+    })
+    (var-set script-id-nonce (+ script-id u1))
+    (ok script-id)
+  )
+)
+
+(define-public (join-script (script-id uint) (contribution-percentage uint))
+  (let ((script-data (unwrap! (map-get? scripts script-id) err-not-found))
+        (creator (get creator script-data)))
+    (asserts! (is-eq tx-sender creator) err-unauthorized)
+    (asserts! (is-none (map-get? contributors { script-id: script-id, contributor: tx-sender })) err-already-exists)
+    (map-set contributors { script-id: script-id, contributor: tx-sender } {
+      contribution-percentage: contribution-percentage,
+      joined-at: stacks-block-height
+    })
+    (map-set scripts script-id (merge script-data {
+      contributor-count: (+ (get contributor-count script-data) u1)
+    }))
+    (ok true)
+  )
+)
+
+(define-public (create-proposal (script-id uint) (description (string-ascii 500)))
+  (let ((proposal-id (var-get proposal-id-nonce))
+        (script-data (unwrap! (map-get? scripts script-id) err-not-found)))
+    (asserts! (is-some (map-get? contributors { script-id: script-id, contributor: tx-sender })) err-unauthorized)
+    (map-set proposals proposal-id {
+      script-id: script-id,
+      proposer: tx-sender,
+      description: description,
+      votes-for: u0,
+      votes-against: u0,
+      voting-end: (+ stacks-block-height u144),
+      executed: false
+    })
+    (var-set proposal-id-nonce (+ proposal-id u1))
+    (ok proposal-id)
+  )
+)
+
+(define-public (vote-proposal (proposal-id uint) (vote-for bool))
+  (let ((proposal-data (unwrap! (map-get? proposals proposal-id) err-not-found))
+        (script-id (get script-id proposal-data)))
+    (asserts! (is-some (map-get? contributors { script-id: script-id, contributor: tx-sender })) err-unauthorized)
+    (asserts! (> (get voting-end proposal-data) stacks-block-height) err-voting-ended)
+    (asserts! (is-none (map-get? votes { proposal-id: proposal-id, voter: tx-sender })) err-already-voted)
+    (map-set votes { proposal-id: proposal-id, voter: tx-sender } vote-for)
+    (if vote-for
+      (map-set proposals proposal-id (merge proposal-data {
+        votes-for: (+ (get votes-for proposal-data) u1)
+      }))
+      (map-set proposals proposal-id (merge proposal-data {
+        votes-against: (+ (get votes-against proposal-data) u1)
+      }))
+    )
+    (ok true)
+  )
+)
+
+(define-public (add-revenue (script-id uint) (amount uint))
+  (let ((script-data (unwrap! (map-get? scripts script-id) err-not-found)))
+    (asserts! (> amount u0) err-invalid-amount)
+    (try! (stx-transfer? amount tx-sender (as-contract tx-sender)))
+    (map-set scripts script-id (merge script-data {
+      total-revenue: (+ (get total-revenue script-data) amount)
+    }))
+    (ok true)
+  )
+)
+
+(define-public (withdraw-revenue (script-id uint))
+  (let ((script-data (unwrap! (map-get? scripts script-id) err-not-found))
+        (contributor-data (unwrap! (map-get? contributors { script-id: script-id, contributor: tx-sender }) err-unauthorized))
+        (total-revenue (get total-revenue script-data))
+        (percentage (get contribution-percentage contributor-data))
+        (amount (/ (* total-revenue percentage) u100)))
+    (asserts! (> amount u0) err-invalid-amount)
+    (try! (as-contract (stx-transfer? amount tx-sender tx-sender)))
+    (map-set scripts script-id (merge script-data {
+      total-revenue: (- total-revenue amount)
+    }))
+    (ok amount)
+  )
+)
+
+(define-read-only (get-script (script-id uint))
+  (map-get? scripts script-id)
+)
+
+(define-read-only (get-contributor (script-id uint) (contributor principal))
+  (map-get? contributors { script-id: script-id, contributor: contributor })
+)
+
+(define-read-only (get-proposal (proposal-id uint))
+  (map-get? proposals proposal-id)
+)
+
+(define-read-only (get-vote (proposal-id uint) (voter principal))
+  (map-get? votes { proposal-id: proposal-id, voter: voter })
+)
+
+(define-read-only (get-script-id-nonce)
+  (var-get script-id-nonce)
+)
+
+(define-read-only (get-proposal-id-nonce)
+  (var-get proposal-id-nonce)
+)
+
+
+(define-map script-milestones
+  uint
+  {
+    current-milestone: uint,
+    first-draft-bonus: uint,
+    revision-bonus: uint,
+    final-script-bonus: uint,
+    production-ready-bonus: uint
+  }
+)
+
+(define-map milestones
+  uint
+  {
+    script-id: uint,
+    milestone-type: uint,
+    achieved-by: principal,
+    achieved-at: uint,
+    bonus-percentage: uint
+  }
+)
+
+(define-public (initialize-milestones (script-id uint))
+  (let ((script-data (unwrap! (map-get? scripts script-id) err-not-found)))
+    (asserts! (is-eq tx-sender (get creator script-data)) err-unauthorized)
+    (asserts! (is-none (map-get? script-milestones script-id)) err-already-exists)
+    (map-set script-milestones script-id {
+      current-milestone: u0,
+      first-draft-bonus: u5,
+      revision-bonus: u10,
+      final-script-bonus: u15,
+      production-ready-bonus: u20
+    })
+    (ok true)
+  )
+)
+
+(define-public (advance-milestone (script-id uint) (milestone-type uint))
+  (let ((script-data (unwrap! (map-get? scripts script-id) err-not-found))
+        (milestone-data (unwrap! (map-get? script-milestones script-id) err-not-found))
+        (current-milestone (get current-milestone milestone-data))
+        (milestone-id (var-get milestone-id-nonce)))
+    (asserts! (is-some (map-get? contributors { script-id: script-id, contributor: tx-sender })) err-unauthorized)
+    (asserts! (<= milestone-type u3) err-invalid-milestone)
+    (asserts! (is-eq milestone-type (+ current-milestone u1)) err-invalid-milestone)
+    (let ((bonus-percentage (if (is-eq milestone-type u0) (get first-draft-bonus milestone-data)
+                            (if (is-eq milestone-type u1) (get revision-bonus milestone-data)
+                            (if (is-eq milestone-type u2) (get final-script-bonus milestone-data)
+                            (get production-ready-bonus milestone-data))))))
+      (map-set milestones milestone-id {
+        script-id: script-id,
+        milestone-type: milestone-type,
+        achieved-by: tx-sender,
+        achieved-at: stacks-block-height,
+        bonus-percentage: bonus-percentage
+      })
+      (map-set script-milestones script-id (merge milestone-data {
+        current-milestone: milestone-type
+      }))
+      (var-set milestone-id-nonce (+ milestone-id u1))
+      (ok milestone-id)
+    )
+  )
+)
+
+(define-public (claim-milestone-bonus (script-id uint) (milestone-id uint))
+  (let ((milestone-data (unwrap! (map-get? milestones milestone-id) err-not-found))
+        (contributor-data (unwrap! (map-get? contributors { script-id: script-id, contributor: tx-sender }) err-unauthorized))
+        (current-percentage (get contribution-percentage contributor-data))
+        (bonus-percentage (get bonus-percentage milestone-data)))
+    (asserts! (is-eq script-id (get script-id milestone-data)) err-unauthorized)
+    (asserts! (is-eq tx-sender (get achieved-by milestone-data)) err-unauthorized)
+    (map-set contributors { script-id: script-id, contributor: tx-sender } (merge contributor-data {
+      contribution-percentage: (+ current-percentage bonus-percentage)
+    }))
+    (ok true)
+  )
+)
+
+(define-read-only (get-script-milestones (script-id uint))
+  (map-get? script-milestones script-id)
+)
+
+(define-read-only (get-milestone (milestone-id uint))
+  (map-get? milestones milestone-id)
+)
+
+(define-read-only (get-milestone-id-nonce)
+  (var-get milestone-id-nonce)
+)
