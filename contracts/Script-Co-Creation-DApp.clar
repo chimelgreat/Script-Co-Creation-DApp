@@ -10,6 +10,12 @@
 (define-constant err-invalid-milestone (err u107))
 (define-constant err-milestone-exists (err u108))
 
+(define-constant err-invalid-rating (err u109))
+(define-constant err-review-exists (err u110))
+(define-constant err-script-not-complete (err u111))
+
+(define-data-var review-id-nonce uint u0)
+
 (define-data-var milestone-id-nonce uint u0)
 
 (define-data-var script-id-nonce uint u0)
@@ -263,4 +269,81 @@
 
 (define-read-only (get-milestone-id-nonce)
   (var-get milestone-id-nonce)
+)
+
+
+(define-map script-reviews
+  uint
+  {
+    reviewer: principal,
+    script-id: uint,
+    rating: uint,
+    comment: (string-ascii 300),
+    created-at: uint
+  }
+)
+
+(define-map script-ratings
+  uint
+  {
+    total-rating: uint,
+    review-count: uint,
+    average-rating: uint
+  }
+)
+
+(define-map reviewer-history
+  { script-id: uint, reviewer: principal }
+  bool
+)
+
+(define-public (submit-review (script-id uint) (rating uint) (comment (string-ascii 300)))
+  (let ((script-data (unwrap! (map-get? scripts script-id) err-not-found))
+        (milestone-data (unwrap! (map-get? script-milestones script-id) err-not-found))
+        (review-id (var-get review-id-nonce)))
+    (asserts! (and (>= rating u1) (<= rating u5)) err-invalid-rating)
+    (asserts! (>= (get current-milestone milestone-data) u3) err-script-not-complete)
+    (asserts! (not (is-eq tx-sender (get creator script-data))) err-unauthorized)
+    (asserts! (is-none (map-get? reviewer-history { script-id: script-id, reviewer: tx-sender })) err-review-exists)
+    
+    (map-set script-reviews review-id {
+      reviewer: tx-sender,
+      script-id: script-id,
+      rating: rating,
+      comment: comment,
+      created-at: stacks-block-height
+    })
+    
+    (map-set reviewer-history { script-id: script-id, reviewer: tx-sender } true)
+    
+    (let ((current-ratings (default-to { total-rating: u0, review-count: u0, average-rating: u0 } 
+                                     (map-get? script-ratings script-id)))
+          (new-total (+ (get total-rating current-ratings) rating))
+          (new-count (+ (get review-count current-ratings) u1)))
+      (map-set script-ratings script-id {
+        total-rating: new-total,
+        review-count: new-count,
+        average-rating: (/ new-total new-count)
+      })
+    )
+    
+    (var-set review-id-nonce (+ review-id u1))
+    (ok review-id)
+  )
+)
+
+(define-read-only (get-script-rating (script-id uint))
+  (map-get? script-ratings script-id)
+)
+
+(define-read-only (get-review (review-id uint))
+  (map-get? script-reviews review-id)
+)
+
+(define-read-only (get-review-id-nonce)
+  (var-get review-id-nonce)
+)
+
+(define-read-only (has-reviewed (script-id uint) (reviewer principal))
+  (is-some (map-get? reviewer-history { script-id: script-id, reviewer: reviewer }))
 )
