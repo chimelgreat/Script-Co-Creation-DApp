@@ -14,6 +14,12 @@
 (define-constant err-review-exists (err u110))
 (define-constant err-script-not-complete (err u111))
 
+(define-constant err-license-exists (err u112))
+(define-constant err-license-expired (err u113))
+(define-constant err-insufficient-payment (err u114))
+
+(define-data-var license-id-nonce uint u0)
+
 (define-data-var review-id-nonce uint u0)
 
 (define-data-var milestone-id-nonce uint u0)
@@ -346,4 +352,77 @@
 
 (define-read-only (has-reviewed (script-id uint) (reviewer principal))
   (is-some (map-get? reviewer-history { script-id: script-id, reviewer: reviewer }))
+)
+
+
+(define-map script-licenses
+  uint
+  {
+    licensee: principal,
+    license-fee: uint,
+    royalty-percentage: uint,
+    start-block: uint,
+    duration-blocks: uint,
+    active: bool
+  }
+)
+
+(define-map license-payments
+  uint
+  {
+    script-id: uint,
+    payer: principal,
+    amount: uint,
+    payment-type: (string-ascii 20),
+    paid-at: uint
+  }
+)
+
+(define-public (purchase-license (script-id uint) (license-fee uint) (duration-blocks uint))
+  (let ((script-data (unwrap! (map-get? scripts script-id) err-not-found))
+        (existing-license (map-get? script-licenses script-id)))
+    (asserts! (> license-fee u0) err-invalid-amount)
+    (asserts! (> duration-blocks u0) err-invalid-amount)
+    (asserts! (is-none existing-license) err-license-exists)
+    (try! (stx-transfer? license-fee tx-sender (as-contract tx-sender)))
+    (map-set script-licenses script-id {
+      licensee: tx-sender,
+      license-fee: license-fee,
+      royalty-percentage: u10,
+      start-block: stacks-block-height,
+      duration-blocks: duration-blocks,
+      active: true
+    })
+    (map-set scripts script-id (merge script-data {
+      total-revenue: (+ (get total-revenue script-data) license-fee)
+    }))
+    (let ((payment-id (var-get license-id-nonce)))
+      (map-set license-payments payment-id {
+        script-id: script-id,
+        payer: tx-sender,
+        amount: license-fee,
+        payment-type: "license-fee",
+        paid-at: stacks-block-height
+      })
+      (var-set license-id-nonce (+ payment-id u1))
+      (ok payment-id)
+    )
+  )
+)
+
+(define-read-only (get-script-license (script-id uint))
+  (map-get? script-licenses script-id)
+)
+
+(define-read-only (get-license-payment (payment-id uint))
+  (map-get? license-payments payment-id)
+)
+
+(define-read-only (is-license-active (script-id uint))
+  (match (map-get? script-licenses script-id)
+    license-data
+      (let ((expiry-block (+ (get start-block license-data) (get duration-blocks license-data))))
+        (and (get active license-data) (< stacks-block-height expiry-block)))
+    false
+  )
 )
