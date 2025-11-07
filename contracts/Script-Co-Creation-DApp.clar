@@ -426,3 +426,74 @@
     false
   )
 )
+
+
+(define-data-var version-id-nonce uint u0)
+
+(define-map script-versions
+  uint
+  {
+    script-id: uint,
+    version-name: (string-ascii 50),
+    created-by: principal,
+    created-at: uint,
+    snapshot-block: uint,
+    contributor-count-snapshot: uint,
+    total-revenue-snapshot: uint,
+    description: (string-ascii 200)
+  }
+)
+
+(define-map version-history
+  { script-id: uint, version-number: uint }
+  uint
+)
+
+(define-map script-version-count
+  uint
+  uint
+)
+
+(define-public (create-version 
+    (script-id uint) 
+    (version-name (string-ascii 50)) 
+    (description (string-ascii 200)))
+  (let ((script-data (unwrap! (map-get? scripts script-id) err-not-found))
+        (version-id (var-get version-id-nonce))
+        (current-count (default-to u0 (map-get? script-version-count script-id))))
+    (asserts! (is-some (map-get? contributors { script-id: script-id, contributor: tx-sender })) err-unauthorized)
+    (map-set script-versions version-id {
+      script-id: script-id,
+      version-name: version-name,
+      created-by: tx-sender,
+      created-at: stacks-block-height,
+      snapshot-block: stacks-block-height,
+      contributor-count-snapshot: (get contributor-count script-data),
+      total-revenue-snapshot: (get total-revenue script-data),
+      description: description
+    })
+    (map-set version-history { script-id: script-id, version-number: current-count } version-id)
+    (map-set script-version-count script-id (+ current-count u1))
+    (var-set version-id-nonce (+ version-id u1))
+    (ok version-id)
+  )
+)
+
+(define-read-only (get-version (version-id uint))
+  (map-get? script-versions version-id)
+)
+
+(define-read-only (get-script-version-by-number (script-id uint) (version-number uint))
+  (match (map-get? version-history { script-id: script-id, version-number: version-number })
+    vid (map-get? script-versions vid)
+    none
+  )
+)
+
+(define-read-only (get-script-version-count (script-id uint))
+  (default-to u0 (map-get? script-version-count script-id))
+)
+
+(define-read-only (get-version-id-nonce)
+  (var-get version-id-nonce)
+)
